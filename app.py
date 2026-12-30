@@ -57,7 +57,7 @@ h3 {color: #123F78;}
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 TIER_COLORS = ["#2E9E6B", "#2F6FD0", "#F08C00", "#7B2CBF"]      # A green, B blue, C orange, D purple
 TIER_COLOR = dict(zip("ABCD", TIER_COLORS))
-TIER_SYMBOL = {"A": "circle", "B": "square", "C": "diamond", "D": "star"}
+TIER_SYMBOL = {"A": "circle", "B": "circle", "C": "circle", "D": "circle"}   # tiers differ by colour and size
 TR_CHARS = re.compile("[ığüşöçİĞÜŞÖÇ]")
 
 
@@ -220,7 +220,7 @@ def _pick(group):
 
 
 st.sidebar.markdown("### Hemodialysis Maintenance Planner")
-st.sidebar.caption("Sağlık Bilimleri Hospital · 22 real devices")
+st.sidebar.caption("Gülhane Training and Research Hospital (GEAH) · 22 real devices")
 sel_gz = st.sidebar.radio("Gülhane pages", NAV_GZ, index=None, key="nav_gz", on_change=_pick, args=("gz",),
                           label_visibility="collapsed")
 INPUTS = st.sidebar.container()          # the inputs of the open page sit between the two menus
@@ -247,6 +247,10 @@ def scroll_box(height):
         return st.container(height=height)
     except TypeError:
         return st.container()
+
+
+FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None) or (lambda f: f)
+# A fragment reruns alone when its slider or buttons are used, so the rest of the page does not flash.
 
 
 def month_end(m):
@@ -424,11 +428,12 @@ def work_order(code, model, tier_name, tier, due, days_left):
     kpi(c[3], "People", f'{tier["mech"] + tier["elec"]:g} man-hours',
         f'{tier["mech"]:g} mechanical + {tier["elec"]:g} electronic')
     items = en_task_list(tier["task"])
-    st.markdown(f"**Checklist** ({len(items)} tasks)")
-    for i, item in enumerate(items):
-        title, _, who = item.partition(" [")
-        who = who.rstrip("]")
-        st.checkbox(f"{title}" + (f"  ({who})" if who else ""), key=f"wo_{code}_{tier_name}_{i}")
+    st.markdown(f"**Checklist** ({len(items)} tasks, scroll inside the box)")
+    with scroll_box(230):
+        for i, item in enumerate(items):
+            title, _, who = item.partition(" [")
+            who = who.rstrip("]")
+            st.checkbox(f"{title}" + (f"  ({who})" if who else ""), key=f"wo_{code}_{tier_name}_{i}")
     st.caption("A higher tier includes the tasks of the lower tiers. The manufacturer's service manual is the binding source. "
                "When the work is finished, record it with Mark maintenance completed below.")
 
@@ -480,24 +485,23 @@ def page_lookup(case=False):
 
     ev_all = run_sim(case, scenario)["events"]
     ev_d = label_events(ev_all[ev_all["code"] == code], v.reference)
-    times = ev_d["tier"].value_counts()
 
-    st.markdown("##### Maintenance schedule of this device (tiers A to D)")
+    st.markdown(f'##### Maintenance schedule of {s["model_name"]} ({code})')
     by_tier = {a_["tier"]: a_ for a_ in s["whole"]}
-    names = list(tiers)
     rows = []
-    for i, (k, t) in enumerate(tiers.items()):
+    for k, t in tiers.items():
         per_year = 365.0 / t["calendar"]
-        rows.append({"Tier": k, "Covers": ", ".join(names[: i + 1]),
-                     "Calendar interval": f'{t["calendar"]} days',
-                     "How often": f"{per_year:.1f} per year" if per_year >= 1 else f"every {t['calendar'] / 365:.0f} years",
-                     "Times in 2025-2028": int(times.get(k, 0)),
-                     "Hour interval": f'{n0(t["hours"])} h' if t["hours"] else "none",
-                     "Next due": dstr(by_tier[k]["date"]),
-                     "Limit reached first": FIRST.get(by_tier[k]["first"], by_tier[k]["first"]),
-                     "Mech. man-hours": t["mech"], "Elec. man-hours": t["elec"], "Duration (h)": t["duration"],
-                     "Cost (TL)": n0(t["cost"])})
-    show(pd.DataFrame(rows))
+        row = {"Tier": k, "Main work": task_summary(t["task"], 2),
+               "Calendar interval": f'{t["calendar"]} days',
+               "How often": f"{per_year:.1f} per year" if per_year >= 1 else f"every {t['calendar'] / 365:.0f} years"}
+        if t["hours"]:
+            row["Hour interval"] = f'{n0(t["hours"])} h'
+        row.update({"Next due": dstr(by_tier[k]["date"]),
+                    "Limit reached first": FIRST.get(by_tier[k]["first"], by_tier[k]["first"]),
+                    "Mech. man-hours": t["mech"], "Elec. man-hours": t["elec"], "Duration (h)": t["duration"],
+                    "Cost (TL)": n0(t["cost"])})
+        rows.append(row)
+    show(pd.DataFrame(rows).fillna("none"))
     st.caption("A higher tier also does the work of the lower tiers and restarts their counters. "
                "That is why the biggest check (D) comes rarely: for example every 2 years, while A comes every 3 months.")
 
@@ -541,6 +545,10 @@ def page_lookup(case=False):
         kpi(c[1], "Keep maintaining, TL/year (E)", n0(yen["E"]))
         kpi(c[2], "Replace, TL/year (Y)", n0(yen["Y"]))
         kpi(c[3], "Decision", DECISION.get(yen["decision"], yen["decision"]))
+        if "D" in by_tier:
+            st.caption(f'The next D maintenance of this device is on {dstr(by_tier["D"]["date"])}. '
+                       f'The replacement decision is taken at that date: {yen["d_counter"]:.0f} D maintenances are done so far, '
+                       f'the limit is {v.par["d_counter_limit"]:.0f}.')
 
 
 
@@ -701,39 +709,6 @@ def block_replacement(v):
         "z": "Downtime (TL/year)", "E": "Keep (E, TL/year)", "Y": "Replace (Y, TL/year)", "decision": "Decision"}), height=300)
 
 
-def block_active_failure(tp=None):
-    st.caption("A device stops during the day: where the patients go and what the repair costs")
-    last = None
-    if tp is not None and tp.failures:
-        last = tp.failures[-1]
-        st.info(f'Last failure reported in Maintenance tracking: {last["code"]} on {dstr(pd.Timestamp(last["date"]))}. '
-                "Its device number is preselected below.")
-    default_dev = 1
-    if last is not None:
-        tail = re.findall(r"(\d+)$", str(last["code"]))
-        if tail and 1 <= int(tail[0]) <= 22:
-            default_dev = int(tail[0])
-    c = st.columns(5)
-    n_pat = c[0].slider("Patients per day", 23, 40, 36, key="af_pat")
-    dev = c[1].selectbox("Failed device (no.)", list(range(1, 23)), index=default_dev - 1, key=f"af_dev_{default_dev}")
-    hour = c[2].slider("Failure time (hour)", 7.5, 17.0, 9.0, 0.5, key="af_hour")
-    band = c[3].selectbox("Part price band", list(range(4)), format_func=lambda b: BANDS[b], key="af_band")
-    use_standby = c[4].checkbox("Standby device available", value=True, key="af_standby")
-    pl = pm.part_list()
-    eur = float(pl[pl["band"] == band]["price_eur"].mean())
-    cost, man, down = pm.on_failure_cost(eur, band)
-    try:
-        r = hy.assign_day(n_pat, {dev: (hour, max(down, 4.0))}, spare_no=hy.SPARE_NO if use_standby else None)
-    except ValueError:
-        st.error("Too many patients for the active devices. Reduce the patient count or add the standby device.")
-        return
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Patients rerouted", len(r["routing"]))
-    m2.metric("Repair cost (TL)", n0(cost))
-    m3.metric("Downtime (h)", f"{down:.0f}")
-    st.image(hy.plot_gantt(r, f"Active failure: device {dev}, {hy._sa(hour)}"), use_container_width=True)
-
-
 def short_task(v, tp, code, tier):
     items = en_task_list(v.tiers[tp.status[code].kind][tier]["task"])
     return items[0].partition(" [")[0] if items else "-"
@@ -788,10 +763,9 @@ def page_tracking(case=False):
 
 # ------------------------------------------------------------------ Simulation: shared drawing helpers
 def tier_legend():
-    """Static legend above the charts: one colour and one shape per tier, so identity never depends on colour alone."""
-    glyph = {"A": "●", "B": "■", "C": "◆", "D": "★"}
-    parts = [f'<span style="color:{TIER_COLOR[k]};font-size:1.05rem">{glyph[k]}</span> Tier {k}' for k in "ABCD"]
-    parts.append('<span style="color:#111;font-weight:700">✕</span> Failure')
+    """Static legend above the charts: one colour per tier (D is drawn larger), failures are black dots."""
+    parts = [f'<span style="color:{TIER_COLOR[k]};font-size:{1.45 if k == "D" else 1.05}rem">●</span> Tier {k}' for k in "ABCD"]
+    parts.append('<span style="color:#111;font-size:1.05rem">●</span> Failure (black)')
     st.markdown('<div style="font-size:0.85rem;color:#51607A">' + " &nbsp;&nbsp; ".join(parts) + "</div>",
                 unsafe_allow_html=True)
 
@@ -822,7 +796,7 @@ def timeline_figure(ev, f, codes, start, ref, end, cut=None):
                              "c": f["cost_tl"].map(n0), "dw": f["downtime_hours"].round(0).astype(int).astype(str)})
         fig.add_trace(go.Scatter(
             x=f["date"], y=f["code"], mode="markers", name="Failure", showlegend=False, customdata=info.values.tolist(),
-            marker=dict(symbol="x", size=msize - 2, color="#111111", line=dict(width=1.4, color="#111111")),
+            marker=dict(symbol="circle", size=msize - 2, color="#111111", line=dict(width=0.6, color="#FFFFFF")),
             hovertemplate="<b>%{y}</b><br>%{customdata[0]}<br>Failure · %{customdata[1]} man-hours · "
                           "%{customdata[2]} TL · %{customdata[3]} h downtime<extra></extra>"))
     shapes = [
@@ -853,13 +827,13 @@ def timeline_picture(ev, f, codes, start, ref, end, cut=None):
     ax.axvline(ref, color="#123F78", ls="--", lw=1.4)
     if cut is not None and cut < end:
         ax.axvline(cut, color="#E8590C", lw=1.6)
-    mk = {"A": "o", "B": "s", "C": "D", "D": "*"}
+    mk = {"A": "o", "B": "o", "C": "o", "D": "o"}
     for k in "ABCD":
         d = ev[ev["tier"] == k]
         ax.scatter(d["date"], d["code"].map(pos), s=34 if k != "D" else 70, marker=mk[k], color=TIER_COLOR[k],
                    edgecolor="white", linewidth=0.4, zorder=3)
     if len(f):
-        ax.scatter(f["date"], f["code"].map(pos), marker="x", s=22, color="black", zorder=5)
+        ax.scatter(f["date"], f["code"].map(pos), marker="o", s=22, color="black", zorder=5)
     ax.set_yticks(range(n))
     ax.set_yticklabels(codes, fontsize=7)
     ax.xaxis.tick_top()
@@ -1131,70 +1105,52 @@ def page_simulation(case=False):
     plan_h, fail_h = monthly(ev, "hours"), monthly(ar, "hours")
     cost_m = monthly(ev, "cost_tl") + monthly(ar, "cost_tl")
 
-    # ---------------------------------------------------------------- layout: placeholders first, content after
-    cards = st.empty()
-    play, _ = play_controls("fleet")
-    slot = st.empty()
-    tier_legend()
-    st.caption(f"Left of the dashed line: records up to {ref:%d %b %Y}. Right (blue): the plan. "
-               "Hover a marker for the tier, date, man-hours and cost. Scroll inside the box to move through the devices.")
-    box = scroll_box(min(int(22 * len(codes) + 130), 620))
-    with box:
-        tl_slot = st.empty()
-    charts = st.empty()
-    frame = [0]
+    # ---------------------------------------------------------------- layout: one fragment for the whole-fleet animation
+    @FRAGMENT
+    def fleet_player():
+        cards = st.empty()
+        play, _ = play_controls("fleet")
+        slot = st.empty()
+        tier_legend()
+        st.caption(f"Left of the dashed line: records up to {ref:%d %b %Y}. Right (blue): the plan. "
+                   "Hover a marker for the tier, date, man-hours and cost. Scroll inside the box to move through the devices.")
+        box = scroll_box(min(int(22 * len(codes) + 130), 620))
+        with box:
+            tl_slot = st.empty()
+        charts = st.empty()
+        frame = [0]
 
-    def draw(cut):
-        frame[0] += 1
-        e, f = ev[ev["date"] <= cut], ar[ar["date"] <= cut]
-        shown = [m for m in months if m <= cut.strftime("%Y-%m")]
-        with cards.container():
-            c = st.columns(5)
-            kpi(c[0], "Maintenance done (records)", n0((e["date"] <= ref).sum()), f"up to {ref:%d %b %Y}")
-            kpi(c[1], "Maintenance planned (next 2 years)", n0((e["date"] > ref).sum()), "plan so far")
-            kpi(c[2], "Simulated failures", n0(len(f)),
-                f'{int((f["date"] <= ref).sum())} past, {int((f["date"] > ref).sum())} future')
-            kpi(c[3], "Man-hours (maintenance and repairs)", n0(float(e["hours"].sum() + f["hours"].sum())), "so far")
-            kpi(c[4], "Cost (TL)", n0(float(e["cost_tl"].sum() + f["cost_tl"].sum())), "so far")
-        final = cut >= end
-        with tl_slot.container():
-            plot_or_picture(lambda: timeline_figure(e, f, codes, start, ref, end, None if final else cut),
-                            lambda: timeline_picture(e, f, codes, start, ref, end, None if final else cut),
-                            key=f"fleet_timeline_{case}_{frame[0]}")
-        with charts.container():
-            a, b = st.columns(2)
-            mask = pd.Series([m in shown for m in months], index=months)
-            hrs = pd.DataFrame({"Planned maintenance": plan_h.where(mask, 0), "Failures": fail_h.where(mask, 0)})
-            a.markdown("##### Man-hours per month")
-            a.bar_chart(hrs, color=["#257DE0", "#222222"], height=240)
-            b.markdown("##### Cumulative cost (TL)")
-            b.line_chart(cost_m.cumsum().where(mask).rename("Cumulative cost (TL)"), color="#123F78", height=240)
+        def draw(cut):
+            frame[0] += 1
+            e, f = ev[ev["date"] <= cut], ar[ar["date"] <= cut]
+            shown = [m for m in months if m <= cut.strftime("%Y-%m")]
+            with cards.container():
+                c = st.columns(5)
+                kpi(c[0], "Maintenance done (records)", n0((e["date"] <= ref).sum()), f"up to {ref:%d %b %Y}")
+                kpi(c[1], "Maintenance planned (next 2 years)", n0((e["date"] > ref).sum()), "plan so far")
+                kpi(c[2], "Simulated failures", n0(len(f)),
+                    f'{int((f["date"] <= ref).sum())} past, {int((f["date"] > ref).sum())} future')
+                kpi(c[3], "Man-hours (maintenance and repairs)", n0(float(e["hours"].sum() + f["hours"].sum())), "so far")
+                kpi(c[4], "Cost (TL)", n0(float(e["cost_tl"].sum() + f["cost_tl"].sum())), "so far")
+            final = cut >= end
+            with tl_slot.container():
+                plot_or_picture(lambda: timeline_figure(e, f, codes, start, ref, end, None if final else cut),
+                                lambda: timeline_picture(e, f, codes, start, ref, end, None if final else cut),
+                                key=f"fleet_timeline_{case}_{frame[0]}")
+            with charts.container():
+                a, b = st.columns(2)
+                mask = pd.Series([m in shown for m in months], index=months)
+                hrs = pd.DataFrame({"Planned maintenance": plan_h.where(mask, 0), "Failures": fail_h.where(mask, 0)})
+                a.markdown("##### Man-hours per month")
+                a.bar_chart(hrs, color=["#257DE0", "#222222"], height=240)
+                b.markdown("##### Cumulative cost (TL)")
+                b.line_chart(cost_m.cumsum().where(mask).rename("Cumulative cost (TL)"), color="#123F78", height=240)
 
-    # ---------------------------------------------------------------- event lists (always drawn, also while playing)
-    def event_table(df):
-        out = df.assign(Date=df["date"].apply(dstr))[["Date", "code", "label", "tier", "model", "center", "mech_hours",
-                                                       "elec_hours", "cost_tl"]].copy()
-        out["center"] = out["center"].map(center_label)
-        out.columns = ["Date", "Device", "Label", "Tier", "Model", "Center", "Mech. man-hours", "Elec. man-hours", "Cost (TL)"]
-        return out
+        run_player("sim", play, slot, draw, delay, months)
 
-    t_past, t_all = event_table(ev[ev["month"] <= ref_month]), event_table(ev)
+    fleet_player()
+
     st.markdown("---")
-    st.subheader("Maintenance events")
-    st.caption("Records show the tier letter only. The plan is numbered per device and tier (A1, A2, B1 ...) "
-               "because the start date of each machine is not known. In the plan, when a lower tier and a higher tier "
-               f"fall due within {bp.merge_day(v)} days of each other, the higher tier is done once and covers the lower one.")
-    l, r = st.columns(2)
-    with l:
-        st.markdown(f"##### Maintenance events up to {ref_month}")
-        show(t_past, height=320)
-        st.download_button("Download as Excel", excel_bytes({"Events": t_past}), f"maintenance_events_up_to_{ref_month}.xlsx",
-                           EXCEL_MIME, key="dl_past")
-    with r:
-        st.markdown(f"##### Maintenance events up to {months[-1]}")
-        show(t_all, height=320)
-        st.download_button("Download as Excel", excel_bytes({"Events": t_all}), f"maintenance_events_up_to_{months[-1]}.xlsx",
-                           EXCEL_MIME, key="dl_all")
     st.caption(f'Across {ar_mc["n"]} random runs (whole fleet, next 2 years): mean {ar_mc["avg"]:.1f} failures, '
                f'90 % of runs between {ar_mc["p5"]:.0f} and {ar_mc["p95"]:.0f}.')
     if not case:
@@ -1210,7 +1166,8 @@ def page_simulation(case=False):
     sheets = {"Monthly": pd.DataFrame({"Month": months, "Maintenance events": monthly(ev).values,
                                        "Failures": monthly(ar).values, "Man-hours": (plan_h + fail_h).values,
                                        "Cost (TL)": cost_m.values}),
-              "Maintenance events": t_all, "Failures": fe}
+              "Maintenance events": ev.assign(date=ev["date"].apply(dstr))[["date", "code", "label", "tier", "model", "center", "mech_hours", "elec_hours", "cost_tl"]],
+              "Failures": fe}
     st.download_button("Download whole simulation as Excel", excel_bytes(sheets), "maintenance_simulation.xlsx", EXCEL_MIME)
 
     # ---------------------------------------------------------------- single machine (same style, one device)
@@ -1220,16 +1177,45 @@ def page_simulation(case=False):
                "and drops to zero at every maintenance, so a tooth is one interval.")
     early = st.selectbox("Device", codes, key="single_dev")
     sm = single_machine_data(v, scn, early, s["events"])
-    play1, _ = play_controls("early")
-    slot1 = st.empty()
-    tier_legend()
+    st.caption("Records show the tier letter only. The plan is numbered per device and tier (A1, A2, B1 ...) "
+               "because the start date of each machine is not known. In the plan, when a lower tier and a higher tier "
+               f"fall due within {bp.merge_day(v)} days of each other, the higher tier is done once and covers the lower one.")
     unit_note = ("hours" if sm["use_hours"] else "days")
-    st.caption(f'Line: {unit_note} since the last maintenance of any tier. Dotted red line: the limit of tier {sm["base"]} '
-               f'({n0(sm["limit"])} {sm["unit"]}). Filled marker: a limit of that tier was reached. Hollow marker: done before '
-               "its limit (planned in the month the limit falls). The line turns red above the limit. "
-               "Hover a marker for the reason.")
-    info1 = st.empty()
-    box1 = st.empty()
+
+    @FRAGMENT
+    def single_player():
+        play1, _ = play_controls("early")
+        slot1 = st.empty()
+        tier_legend()
+        st.caption(f'Line: {unit_note} since the last maintenance of any tier. Dotted red line: the limit of tier {sm["base"]} '
+                   f'({n0(sm["limit"])} {sm["unit"]}). Filled marker: a limit of that tier was reached. Hollow marker: done before '
+                   "its limit (planned in the month the limit falls). The line turns red above the limit. "
+                   "Hover a marker for the reason.")
+        info1 = st.empty()
+        box1 = st.empty()
+        frame = [0]
+
+        def draw_early(cut):
+            frame[0] += 1
+            final = cut >= end
+            marks = [m for m in sm["marks"] if m["x"] <= cut]
+            last_m = marks[-1] if marks else None
+            with info1.container():
+                c = st.columns(4)
+                kpi(c[0], "Date shown", cut.strftime("%d %b %Y"), "plan" if cut > ref else "records")
+                kpi(c[1], "Maintenance so far", str(len(marks)), "in this window")
+                kpi(c[2], "Last maintenance", f'{last_m["label"]} · {last_m["x"]:%d %b %Y}' if last_m else "-",
+                    "tier and date")
+                kpi(c[3], "Cost so far (TL)", n0(sum(m["cost"] for m in marks)), "maintenance only")
+            with box1.container():
+                plot_or_picture(lambda: single_figure(sm, start, ref, end, None if final else cut),
+                                lambda: single_picture(sm, start, ref, end, None if final else cut),
+                                key=f"early_timeline_{case}_{frame[0]}")
+
+        run_player("early", play1, slot1, draw_early, delay, months)
+
+    single_player()
+
     tab_l, tab_r = st.columns(2)
     e1 = label_events(s["events"][s["events"]["code"] == early], ref)
     e1["Date"] = e1["date"].apply(dstr)
@@ -1239,31 +1225,14 @@ def page_simulation(case=False):
         d_ = e1[e1["date"] <= ref] if past else e1[e1["date"] > ref]
         with col:
             st.markdown(f"##### {label}")
-            show(d_[["Date", "Label", "Tier", "Mech. man-hours", "Elec. man-hours", "Cost (TL)"]], height=240)
-
-    def draw_early(cut):
-        frame[0] += 1
-        final = cut >= end
-        marks = [m for m in sm["marks"] if m["x"] <= cut]
-        last_m = marks[-1] if marks else None
-        with info1.container():
-            c = st.columns(4)
-            kpi(c[0], "Date shown", cut.strftime("%d %b %Y"), "plan" if cut > ref else "records")
-            kpi(c[1], "Maintenance so far", str(len(marks)), "in this window")
-            kpi(c[2], "Last maintenance", f'{last_m["label"]} · {last_m["x"]:%d %b %Y}' if last_m else "-",
-                "tier and date")
-            kpi(c[3], "Cost so far (TL)", n0(sum(m["cost"] for m in marks)), "maintenance only")
-        with box1.container():
-            plot_or_picture(lambda: single_figure(sm, start, ref, end, None if final else cut),
-                            lambda: single_picture(sm, start, ref, end, None if final else cut),
-                            key=f"early_timeline_{case}_{frame[0]}")
-
-    run_player("sim", play, slot, draw, delay, months)
-    run_player("early", play1, slot1, draw_early, delay, months)
+            show(d_[["Date", "Label", "Tier", "Mech. man-hours", "Elec. man-hours", "Cost (TL)"]], height=260)
+            st.download_button("Download as Excel", excel_bytes({label: d_[["Date", "Label", "Tier", "Mech. man-hours",
+                                                                          "Elec. man-hours", "Cost (TL)"]]}),
+                               f"{early}_{'records' if past else 'plan'}.xlsx", EXCEL_MIME, key=f"dl_single_{int(past)}")
 
 
 def run_player(prefix, play, slot, draw, delay, months, cut_of=month_end):
-    """Play from the first month, or show the month picked on the slider.
+    """Play from the month picked on the slider (from the first month if the slider is at the end), or show that month.
 
     The position lives in a plain session value, so pressing Stop leaves the page exactly at the month where the
     animation was. The slider is drawn after the loop and takes that value as its start."""
@@ -1272,7 +1241,8 @@ def run_player(prefix, play, slot, draw, delay, months, cut_of=month_end):
     if pos not in months:
         pos = months[-1]
     if play:
-        for m in months:
+        first = 0 if pos == months[-1] else months.index(pos)      # start from the picked month; from the beginning only at the end
+        for m in months[first:]:
             st.session_state[pos_key] = m
             slot.progress((months.index(m) + 1) / len(months), text=f"Playing: {month_label(m)}")
             draw(cut_of(m))
@@ -1285,10 +1255,10 @@ def run_player(prefix, play, slot, draw, delay, months, cut_of=month_end):
     if not play:
         draw(cut_of(chosen))
 
-# ------------------------------------------------------------------ Gülhane: patient routing (with the active failure)
+# ------------------------------------------------------------------ Gülhane: patient routing
 def view_patient_routing():
-    page_header("Patient Routing", "Where the day's patients move when devices go into maintenance, and what happens "
-                                   "when a device fails during the day", True)
+    page_header("Patient Routing", "Where the day's patients move when devices go into maintenance or fail "
+                                   "(failures reported in Maintenance tracking are included)", True)
     with INPUTS:
         st.markdown("**Inputs**")
         n_pat = st.slider("Patients per day", 23, 40, 36)
@@ -1298,17 +1268,27 @@ def view_patient_routing():
         use_standby = st.checkbox("Standby device available", value=True)
     start = {"First shift": hy.SHIFT_START[0], "Second shift": hy.SHIFT_START[1], "Full day": hy.SHIFT_START[0]}[block]
     dur = hours if block != "Full day" else max(hours, 12.0)
+    down = {int(d): (start, dur) for d in devices}
+    reported = {}
+    for fl in get_tracker(True).failures:       # failures reported on the other pages change the routing at once
+        tail = re.findall(r"(\d+)$", str(fl["code"]))
+        if tail and 1 <= int(tail[0]) <= 22:
+            reported[int(tail[0])] = fl
+            down[int(tail[0])] = (9.0, max(float(fl["downtime_hours"]), 4.0))
+    if reported:
+        st.info("Failures reported on the other pages are included: " + ", ".join(
+            f'{f["code"]} ({dstr(pd.Timestamp(f["date"]))}, {float(f["downtime_hours"]):.0f} h down)' for f in reported.values()))
     try:
-        r = hy.assign_day(n_pat, {int(d): (start, dur) for d in devices}, spare_no=hy.SPARE_NO if use_standby else None)
+        r = hy.assign_day(n_pat, down, spare_no=hy.SPARE_NO if use_standby else None)
     except ValueError:
         st.error("Too many patients for the active devices. Reduce the patient count or add the standby device.")
         r = None
     if r is not None:
         c = st.columns(3)
         kpi(c[0], "Patients per day", str(n_pat))
-        kpi(c[1], "Devices in maintenance", str(len(devices)))
+        kpi(c[1], "Devices out of service", str(len(down)), f"{len(devices)} maintenance, {len(reported)} failed")
         kpi(c[2], "Patients rerouted", str(len(r["routing"])))
-        st.image(hy.plot_gantt(r, f"Daily device schedule: {n_pat} patients, {len(devices)} devices in maintenance"),
+        st.image(hy.plot_gantt(r, f"Daily device schedule: {n_pat} patients, {len(down)} devices out of service"),
                  use_container_width=True)
         if r["issue"]:
             st.error(f'{len(r["issue"])} patients could not be placed: ' + ", ".join(f'H{x["patient"]:02d}' for x in r["issue"]))
@@ -1327,9 +1307,6 @@ def view_patient_routing():
         right.markdown("##### When each device becomes free")
         right.dataframe(bt, hide_index=True, use_container_width=True)
 
-    st.markdown("---")
-    st.subheader("Active failure")
-    block_active_failure(get_tracker(True))
 
 
 # ------------------------------------------------------------------ routing
