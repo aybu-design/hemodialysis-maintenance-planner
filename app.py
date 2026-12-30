@@ -49,9 +49,9 @@ div[data-testid="stMetricValue"] > div {white-space: normal !important; overflow
 section[data-testid="stSidebar"] {background: #F8FAFC;}
 h1 {font-size: 2rem !important; color: #123F78;}
 h3 {color: #123F78;}
-.kpi {background: #F4F7FB; border: 1px solid #DCE4EF; border-radius: 10px; padding: 10px 14px; min-height: 92px;}
+.kpi {background: #F4F7FB; border: 1px solid #DCE4EF; border-radius: 10px; padding: 10px 10px; min-height: 92px; overflow: hidden;}
 .kpi .l {font-size: 0.80rem; color: #51607A; line-height: 1.25;}
-.kpi .v {font-size: 1.45rem; color: #123F78; font-weight: 600; line-height: 1.3;}
+.kpi .v {font-size: clamp(0.95rem, 1.35vw, 1.45rem); color: #123F78; font-weight: 600; line-height: 1.3; word-break: keep-all; overflow-wrap: normal;}
 .kpi .s {font-size: 0.74rem; color: #51607A;}
 </style>
 """, unsafe_allow_html=True)
