@@ -408,12 +408,6 @@ def task_steps(title):
 
 def work_order(code, model, tier_name, tier, due, days_left):
     st.markdown(f"##### Work order: tier {tier_name} on {dstr(due)}")
-    c = st.columns(4)
-    kpi(c[0], "Device", code, model)
-    kpi(c[1], "Due", dstr(due), f"{dn(days_left)} left" if days_left >= 0 else f"{dn(-days_left)} overdue")
-    kpi(c[2], "Time needed", f'{tier["duration"]:g} h', "device out of service")
-    kpi(c[3], "People", f'{tier["mech"] + tier["elec"]:g} man-hours',
-        f'{tier["mech"]:g} mechanical + {tier["elec"]:g} electronic')
     items = en_task_list(tier["task"])
     st.markdown(f"**Checklist** ({len(items)} tasks, scroll inside the box)")
     with scroll_box(230):
@@ -501,20 +495,24 @@ def page_lookup(case=False):
     st.subheader(f'{s["model_name"]}  ·  {code}')
     note = "  ·  standby device" if "standby" in str(s.get("data_note") or "") else ""
     st.caption(f'{center_label(s["center"])}  ·  patients per device r = {s["r"]:g}{note}')
-    c = st.columns(4)
-    kpi(c[0], "Next tier", nxt["tier"])
-    kpi(c[1], "Due date", dstr(nxt["date"]), dn((nxt["date"] - qdate).days))
-    kpi(c[2], "Limit reached first", FIRST.get(nxt["first"], nxt["first"]).capitalize())
-    kpi(c[3], "Hour counter", n0(s["hours"]), f'age {s["age"]:.1f} years')
-
     profile = v.variant_df.loc[v.device.loc[code, "variant_id"], "profile"]
     tiers = v.tiers[profile]
+    tn = tiers[nxt["tier"]]
+    left = (nxt["date"] - qdate).days
+    c = st.columns(6)
+    kpi(c[0], "Next tier", nxt["tier"])
+    kpi(c[1], "Due date", dstr(nxt["date"]), f"{dn(left)} left" if left >= 0 else f"{dn(-left)} overdue")
+    kpi(c[2], "Limit reached first", FIRST.get(nxt["first"], nxt["first"]).capitalize())
+    kpi(c[3], "Time needed", f'{tn["duration"]:g} h', "device out of service")
+    kpi(c[4], "Man-hours", f'{tn["mech"] + tn["elec"]:g}', f'{tn["mech"]:g} mech. + {tn["elec"]:g} elec.')
+    kpi(c[5], "Hour counter", n0(s["hours"]), f'age {s["age"]:.1f} years')
+
     if nxt.get("combined"):
         st.info(f'Combined maintenance: tier {nxt["merged"]} is due on {dstr(nxt["date"])} and tier {nxt["tier"]} on '
                 f'{dstr(nxt["own_date"])}, within {bp.merge_day(v)} days. Tier {nxt["tier"]} also covers '
                 f'tier {nxt["merged"]}, so it is done once, on {dstr(nxt["date"])}.')
     st.write("")
-    work_order(code, s["model_name"], nxt["tier"], tiers[nxt["tier"]], nxt["date"], (nxt["date"] - qdate).days)
+    work_order(code, s["model_name"], nxt["tier"], tn, nxt["date"], left)
 
     ev_all = run_sim(case, scenario)["events"]
     ev_d = label_events(ev_all[ev_all["code"] == code], v.reference)
@@ -992,8 +990,6 @@ def page_simulation(case=False):
     show_animation(ac.single_machine(sm, split_by_limit, start, ref, end, months, delay_ms, fails=sm.get("fails", [])),
                    "single_anim")
 
-    show_tier_table(v, early, bp.lookup(v, early, v.reference, scn))
-
     tab_l, tab_r = st.columns(2)
     e1 = label_events(s["events"][s["events"]["code"] == early], ref)
     e1["Date"] = e1["date"].apply(dstr)
@@ -1007,6 +1003,8 @@ def page_simulation(case=False):
             st.download_button("Download as Excel", excel_bytes({label: d_[["Date", "Label", "Tier", "Mech. man-hours",
                                                                           "Elec. man-hours", "Cost (TL)"]]}),
                                f"{early}_{'records' if past else 'plan'}.xlsx", EXCEL_MIME, key=f"dl_single_{int(past)}")
+
+    show_tier_table(v, early, bp.lookup(v, early, v.reference, scn))
 
     st.markdown("---")
     st.subheader("Whole fleet simulation")
