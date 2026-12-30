@@ -1090,6 +1090,28 @@ def view_patient_routing():
 
 
 # ------------------------------------------------------------------ routing
+def scroll_to_top_on_page_change():
+    """A new page opens at its top, not at the scroll position of the previous page."""
+    here = (PAGE, bool(CASE))
+    if st.session_state.get("_last_page") == here:
+        return
+    first = "_last_page" not in st.session_state
+    st.session_state["_last_page"] = here
+    st.session_state["_scroll_n"] = st.session_state.get("_scroll_n", 0) + 1
+    if first:
+        return
+    try:
+        import streamlit.components.v1 as components
+        components.html(
+            "<script>/*" + str(st.session_state["_scroll_n"]) + "*/const d=window.parent.document;"
+            "for(const q of ['[data-testid=\"stMain\"]','section.main','[data-testid=\"stAppViewContainer\"]']){"
+            "const e=d.querySelector(q);if(e){e.scrollTo({top:0});}}"
+            "window.parent.scrollTo(0,0);</script>", height=0)
+    except Exception:
+        pass
+
+
+scroll_to_top_on_page_change()
 if PAGE == "Device lookup":
     page_lookup(CASE)
 elif PAGE == "Simulation":
