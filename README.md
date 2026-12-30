@@ -31,6 +31,7 @@ Tiers A to D: each tier has a calendar threshold (days) and, for some profiles, 
 | `date_hours.py` | Which tier is due from a date and an hour counter |
 | `failure_sim.py` | Random failures (Weibull) on top of the planned maintenance |
 | `sim_charts.py`, `parts_model.py`, `patient_routing.py`, `tracking.py`, `task_lists.py` | Charts, spare-part costs, patient routing, tracking list, task lists |
+| `animated_charts.py` | Charts that animate in the browser (Play, Stop, Restart, date slider run inside the chart) |
 | `app.py` | Streamlit interface (the logic is in `maintenance_planner.py`) |
 
 ## Order of use
