@@ -17,6 +17,7 @@ from datetime import date as Date
 from datetime import timedelta
 from io import BytesIO
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -438,6 +439,34 @@ def work_order(code, model, tier_name, tier, due, days_left):
                "When the work is finished, record it with Mark maintenance completed below.")
 
 
+def tier_table(v, code, s):
+    """A to D schedule of one device: intervals, next dates, effort and cost, then the work of each tier (full text)."""
+    profile = v.variant_df.loc[v.device.loc[code, "variant_id"], "profile"]
+    tiers = v.tiers[profile]
+    by_tier = {a_["tier"]: a_ for a_ in s["whole"]}
+    rows = []
+    for k, t in tiers.items():
+        per_year = 365.0 / t["calendar"]
+        row = {"Tier": k, "Calendar interval": f'{t["calendar"]} days',
+               "How often": f"{per_year:.1f} per year" if per_year >= 1 else f"every {t['calendar'] / 365:.0f} years"}
+        if t["hours"]:
+            row["Hour interval"] = f'{n0(t["hours"])} h'
+        row.update({"Next due": dstr(by_tier[k]["date"]),
+                    "Limit reached first": FIRST.get(by_tier[k]["first"], by_tier[k]["first"]),
+                    "Mech. man-hours": t["mech"], "Elec. man-hours": t["elec"], "Duration (h)": t["duration"],
+                    "Cost (TL)": n0(t["cost"]),
+                    "Main work": "; ".join(i.partition(" [")[0] for i in en_task_list(t["task"]))})
+        rows.append(row)
+    return pd.DataFrame(rows).fillna("none").set_index("Tier")
+
+
+def show_tier_table(v, code, s):
+    st.markdown(f'##### Maintenance schedule of {s["model_name"]} ({code})')
+    st.table(tier_table(v, code, s))
+    st.caption("A higher tier also does the work of the lower tiers and restarts their counters. "
+               "That is why the biggest check (D) comes rarely: for example every 2 years, while A comes every 3 months.")
+
+
 # ------------------------------------------------------------------ Device lookup
 def page_lookup(case=False):
     v = get_data(case)
@@ -486,24 +515,8 @@ def page_lookup(case=False):
     ev_all = run_sim(case, scenario)["events"]
     ev_d = label_events(ev_all[ev_all["code"] == code], v.reference)
 
-    st.markdown(f'##### Maintenance schedule of {s["model_name"]} ({code})')
     by_tier = {a_["tier"]: a_ for a_ in s["whole"]}
-    rows = []
-    for k, t in tiers.items():
-        per_year = 365.0 / t["calendar"]
-        row = {"Tier": k, "Main work": task_summary(t["task"], 2),
-               "Calendar interval": f'{t["calendar"]} days',
-               "How often": f"{per_year:.1f} per year" if per_year >= 1 else f"every {t['calendar'] / 365:.0f} years"}
-        if t["hours"]:
-            row["Hour interval"] = f'{n0(t["hours"])} h'
-        row.update({"Next due": dstr(by_tier[k]["date"]),
-                    "Limit reached first": FIRST.get(by_tier[k]["first"], by_tier[k]["first"]),
-                    "Mech. man-hours": t["mech"], "Elec. man-hours": t["elec"], "Duration (h)": t["duration"],
-                    "Cost (TL)": n0(t["cost"])})
-        rows.append(row)
-    show(pd.DataFrame(rows).fillna("none"))
-    st.caption("A higher tier also does the work of the lower tiers and restarts their counters. "
-               "That is why the biggest check (D) comes rarely: for example every 2 years, while A comes every 3 months.")
+    show_tier_table(v, code, s)
 
     ev_d["Period"] = ev_d["period"].map(lambda x: "Record" if str(x).startswith("Past") else "Plan")
     ev_d["Date"] = ev_d["date"].apply(dstr)
@@ -774,11 +787,11 @@ def timeline_figure(ev, f, codes, start, ref, end, cut=None):
     """One timeline for the whole period: a row per device, a small marker per maintenance, x = failure.
     The past stays white, the plan area is tinted blue, and the hover text gives tier, date, man-hours and cost."""
     n = len(codes)
-    msize = 8 if n > 30 else 10
+    msize = 7 if n > 30 else 9
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=[start] * n, y=codes, mode="markers", marker=dict(opacity=0), hoverinfo="skip",
                              showlegend=False))
-    for k in "ABCD":
+    for k in "DCBA":       # the big D dots go first so that nearby small dots stay visible on top
         d = ev[ev["tier"] == k]
         if d.empty:
             continue
@@ -786,8 +799,8 @@ def timeline_figure(ev, f, codes, start, ref, end, cut=None):
                              "h": d["hours"].round(1).astype(str), "c": d["cost_tl"].map(n0)})
         fig.add_trace(go.Scatter(
             x=d["date"], y=d["code"], mode="markers", name=f"Tier {k}", showlegend=False,
-            marker=dict(size=msize + (3 if k == "D" else 0), color=TIER_COLOR[k], symbol=TIER_SYMBOL[k],
-                        line=dict(width=0.6, color="#FFFFFF")),
+            marker=dict(size=msize + (5 if k == "D" else 0), color=TIER_COLOR[k], symbol=TIER_SYMBOL[k], opacity=0.95,
+                        line=dict(width=0.8, color="#FFFFFF")),
             customdata=info.values.tolist(),
             hovertemplate="<b>%{y}</b><br>%{customdata[0]}<br>Tier %{customdata[1]} (%{customdata[2]}) · "
                           "%{customdata[3]} man-hours · %{customdata[4]} TL<extra></extra>"))
@@ -1003,6 +1016,13 @@ def single_figure(sm, start, ref, end, cut=None):
                 customdata=info,
                 hovertemplate="<b>Tier %{customdata[1]}</b> · %{customdata[0]} (%{customdata[5]})<br>"
                               "%{customdata[2]} man-hours · %{customdata[3]} TL<br>%{customdata[4]}<extra></extra>"))
+    fails = [f_ for f_ in sm.get("fails", []) if cut is None or f_["x"] <= cut]
+    if fails:
+        fig.add_trace(go.Scatter(
+            x=[f_["x"] for f_ in fails], y=[f_["y"] for f_ in fails], mode="markers", showlegend=False,
+            marker=dict(size=10, symbol="circle", color="#111111", line=dict(width=1.2, color="#FFFFFF")),
+            customdata=[[f_["x"].strftime("%d %b %Y"), f'{f_["man"]:.1f}', n0(f_["cost"])] for f_ in fails],
+            hovertemplate="<b>Failure</b> · %{customdata[0]}<br>%{customdata[1]} man-hours · %{customdata[2]} TL<extra></extra>"))
     top = max([sm["limit"] * 1.25] + [m["y"] * 1.1 for m in sm["marks"]])
     shapes = [
         dict(type="rect", xref="x", yref="paper", x0=ref, x1=end, y0=0, y1=1, fillcolor="rgba(90,150,230,0.10)",
@@ -1140,43 +1160,27 @@ def page_simulation(case=False):
             with charts.container():
                 a, b = st.columns(2)
                 mask = pd.Series([m in shown for m in months], index=months)
-                hrs = pd.DataFrame({"Planned maintenance": plan_h.where(mask, 0), "Failures": fail_h.where(mask, 0)})
-                a.markdown("##### Man-hours per month")
-                a.bar_chart(hrs, color=["#257DE0", "#222222"], height=240)
+                cum_h = (plan_h + fail_h).cumsum().where(mask)
+                a.markdown("##### Cumulative man-hours")
+                a.line_chart(cum_h.rename("Cumulative man-hours"), color="#257DE0", height=240)
                 b.markdown("##### Cumulative cost (TL)")
                 b.line_chart(cost_m.cumsum().where(mask).rename("Cumulative cost (TL)"), color="#123F78", height=240)
 
         run_player("sim", play, slot, draw, delay, months)
 
-    fleet_player()
-
-    st.markdown("---")
-    st.caption(f'Across {ar_mc["n"]} random runs (whole fleet, next 2 years): mean {ar_mc["avg"]:.1f} failures, '
-               f'90 % of runs between {ar_mc["p5"]:.0f} and {ar_mc["p95"]:.0f}.')
-    if not case:
-        with st.expander("Scenario comparison"):
-            cmp_ = sim.scenario_compare(v)
-            show(pd.DataFrame({"Scenario": cmp_["scenario"].map(lambda k: SCENARIOS.get(k, k)),
-                               "Maintenance events (2027-2028)": cmp_["maintenance_count"], "Cost (TL)": cmp_["cost_tl"]}))
-    fe = ar.assign(date=ar["date"].apply(dstr))[["date", "code", "model", "center", "cost_tl", "labor_hours", "downtime_hours"]].copy()
-    fe["center"] = fe["center"].map(center_label)
-    fe.columns = ["Date", "Device", "Model", "Center", "Cost (TL)", "Man-hours", "Downtime (h)"]
-    with st.expander("Simulated failure events"):
-        show(fe)
-    sheets = {"Monthly": pd.DataFrame({"Month": months, "Maintenance events": monthly(ev).values,
-                                       "Failures": monthly(ar).values, "Man-hours": (plan_h + fail_h).values,
-                                       "Cost (TL)": cost_m.values}),
-              "Maintenance events": ev.assign(date=ev["date"].apply(dstr))[["date", "code", "label", "tier", "model", "center", "mech_hours", "elec_hours", "cost_tl"]],
-              "Failures": fe}
-    st.download_button("Download whole simulation as Excel", excel_bytes(sheets), "maintenance_simulation.xlsx", EXCEL_MIME)
-
     # ---------------------------------------------------------------- single machine (same style, one device)
-    st.markdown("---")
     st.subheader("Single machine simulation")
     st.caption("One device over the past two and the next two years. The line counts the time since the last maintenance "
                "and drops to zero at every maintenance, so a tooth is one interval.")
     early = st.selectbox("Device", codes, key="single_dev")
     sm = single_machine_data(v, scn, early, s["events"])
+    fl = ar[ar["code"] == early]
+    if len(fl) and len(sm["x"]):
+        xs_num = pd.to_datetime(pd.Series(sm["x"])).astype("int64").to_numpy()
+        ys_num = [float(y_) if y_ is not None else float("nan") for y_ in sm["y"]]
+        ok = [i for i, y_ in enumerate(ys_num) if y_ == y_]
+        sm["fails"] = [dict(x=r.date, y=float(np.interp(pd.Timestamp(r.date).value, xs_num[ok], [ys_num[i] for i in ok])),
+                            man=float(r.labor_hours), cost=float(r.cost_tl)) for r in fl.itertuples()]
     st.caption("Records show the tier letter only. The plan is numbered per device and tier (A1, A2, B1 ...) "
                "because the start date of each machine is not known. In the plan, when a lower tier and a higher tier "
                f"fall due within {bp.merge_day(v)} days of each other, the higher tier is done once and covers the lower one.")
@@ -1189,7 +1193,7 @@ def page_simulation(case=False):
         tier_legend()
         st.caption(f'Line: {unit_note} since the last maintenance of any tier. Dotted red line: the limit of tier {sm["base"]} '
                    f'({n0(sm["limit"])} {sm["unit"]}). Filled marker: a limit of that tier was reached. Hollow marker: done before '
-                   "its limit (planned in the month the limit falls). The line turns red above the limit. "
+                   "its limit (planned in the month the limit falls). The line turns red above the limit. Black dot: simulated failure. "
                    "Hover a marker for the reason.")
         info1 = st.empty()
         box1 = st.empty()
@@ -1216,6 +1220,8 @@ def page_simulation(case=False):
 
     single_player()
 
+    show_tier_table(v, early, bp.lookup(v, early, v.reference, scn))
+
     tab_l, tab_r = st.columns(2)
     e1 = label_events(s["events"][s["events"]["code"] == early], ref)
     e1["Date"] = e1["date"].apply(dstr)
@@ -1229,6 +1235,30 @@ def page_simulation(case=False):
             st.download_button("Download as Excel", excel_bytes({label: d_[["Date", "Label", "Tier", "Mech. man-hours",
                                                                           "Elec. man-hours", "Cost (TL)"]]}),
                                f"{early}_{'records' if past else 'plan'}.xlsx", EXCEL_MIME, key=f"dl_single_{int(past)}")
+
+    st.markdown("---")
+    st.subheader("Whole fleet simulation")
+    st.caption("Every device on one timeline, with the cumulative man-hours and cost below it.")
+    fleet_player()
+    st.markdown("---")
+    st.caption(f'Across {ar_mc["n"]} random runs (whole fleet, next 2 years): mean {ar_mc["avg"]:.1f} failures, '
+               f'90 % of runs between {ar_mc["p5"]:.0f} and {ar_mc["p95"]:.0f}.')
+    if not case:
+        with st.expander("Scenario comparison"):
+            cmp_ = sim.scenario_compare(v)
+            show(pd.DataFrame({"Scenario": cmp_["scenario"].map(lambda k: SCENARIOS.get(k, k)),
+                               "Maintenance events (2027-2028)": cmp_["maintenance_count"], "Cost (TL)": cmp_["cost_tl"]}))
+    fe = ar.assign(date=ar["date"].apply(dstr))[["date", "code", "model", "center", "cost_tl", "labor_hours", "downtime_hours"]].copy()
+    fe["center"] = fe["center"].map(center_label)
+    fe.columns = ["Date", "Device", "Model", "Center", "Cost (TL)", "Man-hours", "Downtime (h)"]
+    with st.expander("Simulated failure events"):
+        show(fe)
+    sheets = {"Monthly": pd.DataFrame({"Month": months, "Maintenance events": monthly(ev).values,
+                                       "Failures": monthly(ar).values, "Man-hours": (plan_h + fail_h).values,
+                                       "Cost (TL)": cost_m.values}),
+              "Maintenance events": ev.assign(date=ev["date"].apply(dstr))[["date", "code", "label", "tier", "model", "center", "mech_hours", "elec_hours", "cost_tl"]],
+              "Failures": fe}
+    st.download_button("Download whole simulation as Excel", excel_bytes(sheets), "maintenance_simulation.xlsx", EXCEL_MIME)
 
 
 def run_player(prefix, play, slot, draw, delay, months, cut_of=month_end):
